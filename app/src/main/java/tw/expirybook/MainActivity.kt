@@ -147,10 +147,10 @@ class MainActivity : Activity() {
     private fun saveAction(block: ()->Unit) { attempt { block(); Reminders.refresh(this) } }
     private fun tagText(tag: Tag)=tag.name
     private fun tagChip(tag: Tag,selected: Boolean=false,action: ()->Unit): Button = button(tag.name,action).apply {
-        val foreground=if(selected) Color.WHITE else ink
+        val foreground=if(selected) onColor(tag.color) else ink
         setTextColor(foreground); textSize=12f; isSelected=selected
-        setCompoundDrawablesRelativeWithIntrinsicBounds(glyph(tag.icon,if(selected) Color.WHITE else tag.color,16),null,glyph(if(selected) "check" else "plus",foreground,15),null); compoundDrawablePadding=dp(6)
-        background=shape(if(selected) green else paper,12,if(selected) green else border)
+        setCompoundDrawablesRelativeWithIntrinsicBounds(glyph(tag.icon,if(selected) foreground else tag.color,16),null,glyph(if(selected) "check" else "plus",foreground,15),null); compoundDrawablePadding=dp(6)
+        background=shape(if(selected) tag.color else paper,12,if(selected) tag.color else border)
         minHeight=dp(48); minimumHeight=dp(48); setPadding(dp(10),dp(7),dp(10),dp(7)); minWidth=0; minimumWidth=0
         contentDescription="標籤 ${tag.name} ${if(selected) "已選取" else "未選取"}"
         accessibilityDelegate=object: View.AccessibilityDelegate() { override fun onInitializeAccessibilityNodeInfo(host: View,info: android.view.accessibility.AccessibilityNodeInfo) { super.onInitializeAccessibilityNodeInfo(host,info); info.isCheckable=true; info.isChecked=selected } }

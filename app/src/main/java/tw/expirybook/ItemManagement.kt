@@ -1,7 +1,106 @@
 package tw.expirybook
 
+import android.content.ContentValues
 import android.graphics.*
 import android.graphics.drawable.Drawable
+import java.util.Calendar
+import java.util.GregorianCalendar
+import java.util.TimeZone
+
+data class Stuff(val id: Long = 0, val name: String, val expiry: String, val created: String,
+    val status: Int = 0, val note: String = "", val reminder: Boolean = false,
+    val days: Int = 3, val minute: Int = 540, val tags: Set<Long> = setOf(1L), val delivered: String? = null)
+
+fun Store.items(): List<Stuff> {
+    val links = mutableMapOf<Long,MutableSet<Long>>()
+    readableDatabase.rawQuery("SELECT stuff,tag FROM Stuff_Tag", null).use { c -> while(c.moveToNext()) links.getOrPut(c.getLong(0)){mutableSetOf()}.add(c.getLong(1)) }
+    return readableDatabase.rawQuery("SELECT id,name,expiryDate,createDate,status,note,reminder,reminder_days,reminder_minute,delivered FROM Stuff",null).use { c ->
+        buildList { while(c.moveToNext()) add(Stuff(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getInt(4),c.getString(5),c.getInt(6)==1,c.getInt(7),c.getInt(8),links[c.getLong(0)]?.toSet() ?: setOf(1L),c.getString(9))) }
+    }
+}
+fun Store.save(item: Stuff): Long {
+    require(item.name.isNotBlank()) { "請輸入物品名稱" }
+    Rules.calendar(item.expiry)
+    require(item.days in Rules.offsets && item.minute in 0..1439)
+    var id = item.id
+    transaction { db ->
+        val old = if(id == 0L) null else items().find { it.id == id }
+        val v = ContentValues().apply {
+            put("name",item.name.trim()); put("expiryDate",item.expiry); put("createDate",old?.created ?: item.created)
+            put("status",item.status); put("note",item.note); put("reminder",if(item.reminder) 1 else 0)
+            put("reminder_days",item.days); put("reminder_minute",item.minute)
+            put("delivered", if(old != null && Rules.token(old)==Rules.token(item)) old.delivered else null)
+        }
+        if(id==0L) id=db.insertOrThrow("Stuff",null,v) else check(db.update("Stuff",v,"id=?",arrayOf(id.toString()))==1)
+        db.delete("Stuff_Tag","stuff=?",arrayOf(id.toString()))
+        item.tags.ifEmpty { setOf(1L) }.forEach { tag -> db.execSQL("INSERT INTO Stuff_Tag(stuff,tag) VALUES(?,?)",arrayOf(id,tag)) }
+    }
+    return id
+}
+fun Store.status(id: Long, status: Int) { require(status in 0..2); writableDatabase.execSQL("UPDATE Stuff SET status=? WHERE id=?",arrayOf<Any>(status,id)) }
+fun Store.deleteItem(id: Long) { writableDatabase.delete("Stuff","id=?",arrayOf(id.toString())) }
+
+object Rules {
+    const val soonDays=7
+    fun expiryPhase(expiry: String,today: String=today()): Int = remaining(expiry,today).let { when { it<0->2; it<=soonDays->1; else->0 } }
+    fun attentionCount(items: List<Stuff>,today: String=today()) = items.count { it.status==0 && expiryPhase(it.expiry,today)!=0 }
+    val statuses = listOf("使用中", "已用完", "已丟棄")
+    fun date(year: Int, month: Int, day: Int) = "%04d-%02d-%02d".format(java.util.Locale.US, year, month, day)
+    fun today(): String = Calendar.getInstance().let { date(it.get(Calendar.YEAR), it.get(Calendar.MONTH) + 1, it.get(Calendar.DAY_OF_MONTH)) }
+    fun calendar(value: String, zone: TimeZone = TimeZone.getDefault()): Calendar {
+        val p = value.split('-').map(String::toInt)
+        return GregorianCalendar(zone).apply { clear(); isLenient = false; set(p[0], p[1] - 1, p[2]); timeInMillis }
+    }
+    fun roc(value: String): String = value.split('-').let { "${it[0].toInt() - 1911}/${it[1]}/${it[2]}" }
+    fun remaining(expiry: String, today: String = today()): Int =
+        ((calendar(expiry, TimeZone.getTimeZone("UTC")).timeInMillis - calendar(today, TimeZone.getTimeZone("UTC")).timeInMillis) / 86400000).toInt()
+    fun expiryText(expiry: String): String = remaining(expiry).let { when { it < 0 -> "已過期 ${-it} 天"; it == 0 -> "今天到期"; else -> "還有 $it 天到期" } }
+    fun attentionExport(items: List<Stuff>, today: String = today()): String = items
+        .filter { it.status == 0 && expiryPhase(it.expiry,today) != 0 }
+        .sortedWith(compareBy<Stuff> { it.expiry }.thenBy { it.id })
+        .joinToString("\n") { item ->
+            fun singleLine(value: String) = value.replace(Regex("[\\r\\n]+"), " ")
+            "${singleLine(item.name)}-${roc(item.expiry)}-${singleLine(item.note)}"
+        }
+}
+
+/** White stationery surfaces, a green action color, and unmodified category colors. */
+object AtelierPalette {
+    val paper=Color.rgb(255,255,255)
+    val surface=Color.rgb(239,247,241)
+    val ink=Color.rgb(36,77,57)
+    val muted=Color.rgb(96,123,108)
+    val sage=Color.rgb(47,117,84)
+    val mint=Color.rgb(220,238,225)
+    val rose=Color.rgb(182,140,135)
+    val line=Color.rgb(211,230,217)
+    fun mix(color: Int,base: Int,amount: Float): Int=Color.rgb(
+        (Color.red(base)+(Color.red(color)-Color.red(base))*amount).toInt(),
+        (Color.green(base)+(Color.green(color)-Color.green(base))*amount).toInt(),
+        (Color.blue(base)+(Color.blue(color)-Color.blue(base))*amount).toInt())
+    fun pigment(color: Int)=color
+    fun tint(color: Int,amount: Float=.17f)=mix(pigment(color),paper,amount)
+}
+
+/** Compact green panels with a subtle layered arc motif. */
+class GreenPanelDrawable(private val density: Float,private val fill: Int,private val edge: Int?=null,private val divider: Boolean=false) : Drawable() {
+    private val pen=Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun setAlpha(alpha: Int) { pen.alpha=alpha; invalidateSelf() }
+    override fun setColorFilter(filter: ColorFilter?) { pen.colorFilter=filter; invalidateSelf() }
+    @Deprecated("Drawable compatibility") override fun getOpacity()=PixelFormat.TRANSLUCENT
+    override fun draw(canvas: Canvas) {
+        canvas.save(); canvas.translate(bounds.left.toFloat(),bounds.top.toFloat()); canvas.scale(density,density)
+        val w=bounds.width()/density; val h=bounds.height()/density
+        pen.style=Paint.Style.FILL; pen.color=fill
+        if(!divider) {
+            canvas.drawRoundRect(0f,0f,w,h,16f,16f,pen)
+            val clip=Path().apply { addRoundRect(0f,0f,w,h,16f,16f,Path.Direction.CW) }; canvas.clipPath(clip)
+            if(edge!=null) { pen.style=Paint.Style.STROKE; pen.strokeWidth=.7f; pen.color=edge; canvas.drawRoundRect(.5f,.5f,w-.5f,h-.5f,16f,16f,pen) }
+            else { pen.style=Paint.Style.STROKE; pen.strokeWidth=12f; pen.color=0x148ED5AB; canvas.drawCircle(w+8f,h+8f,64f,pen); canvas.drawCircle(w+8f,h+8f,88f,pen) }
+        } else { pen.style=Paint.Style.STROKE; pen.strokeWidth=.6f; pen.color=Color.rgb(220,234,224); canvas.drawLine(0f,h/2,w,h/2,pen) }
+        canvas.restore()
+    }
+}
 
 /** A single stroke vocabulary for actions and user-selected tag icons. */
 class LineIcon(private val name: String, color: Int, private val size: Int) : Drawable() {

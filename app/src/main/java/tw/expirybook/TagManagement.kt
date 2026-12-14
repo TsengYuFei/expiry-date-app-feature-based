@@ -1,5 +1,6 @@
 package tw.expirybook
 
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -8,6 +9,40 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.*
 import androidx.recyclerview.widget.*
 import kotlin.math.*
+
+data class Tag(val id: Long, val name: String, val icon: String, val color: Int, val order: Int)
+
+fun Store.tags(): List<Tag> = readableDatabase.rawQuery("SELECT id,name,icon,color,sort_order FROM Tag ORDER BY sort_order,id", null).use { c ->
+    buildList { while(c.moveToNext()) add(Tag(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3),c.getInt(4))) }
+}
+
+fun Store.saveTag(id: Long?, name: String, icon: String, color: Int) {
+    require(name.isNotBlank()) { "請輸入標籤名稱" }; require(id != 1L) { "不可編輯預設標籤" }
+    require(tags().none { it.id != id && it.name == name.trim() }) { "標籤名稱已存在" }
+    val v = ContentValues().apply { put("name",name.trim()); put("icon",icon); put("color",color) }
+    if(id==null) { v.put("sort_order", (tags().maxOfOrNull { it.order } ?: -1)+1); writableDatabase.insertOrThrow("Tag",null,v) }
+    else writableDatabase.update("Tag",v,"id=?",arrayOf(id.toString()))
+}
+fun Store.deleteTag(id: Long) { require(id!=1L); transaction { db ->
+    db.delete("Tag","id=?",arrayOf(id.toString()))
+    db.execSQL("INSERT INTO Stuff_Tag(stuff,tag) SELECT id,1 FROM Stuff WHERE NOT EXISTS(SELECT 1 FROM Stuff_Tag WHERE stuff=Stuff.id)")
+} }
+fun Store.reorder(ids: List<Long>) { require(ids.toSet()==tags().map { it.id }.toSet() && ids.distinct().size==ids.size); transaction { db -> ids.forEachIndexed { n,id -> db.execSQL("UPDATE Tag SET sort_order=? WHERE id=?",arrayOf<Any>(n,id)) } } }
+
+object TagStyles {
+    val icons=listOf("標籤","糖果","飲料","餅乾","冰箱","水果","藥品","保養","日用品",
+        "蔬菜","肉類","魚類","雞蛋","麵包","乳製品","咖啡","茶葉","罐頭","調味料","冷凍","清潔","衣物","寵物","文具","票券")
+    val colors=listOf("白色" to "#FFFFFF", "石墨" to "#404040", "灰色" to "#A6A6A6", "深藍" to "#203864", "藍色" to "#4472C4",
+        "紅色" to "#C00000", "橘色" to "#ED7D31", "黃色" to "#FFC000", "綠色" to "#548235", "紫色" to "#7030A0",
+        "粉紅色" to "#FF66A3", "珊瑚" to "#FF6F61", "磚紅" to "#A63D40", "蜜桃" to "#F4B183", "杏色" to "#FFE699",
+        "萊姆" to "#92D050", "橄欖" to "#808000", "松綠" to "#008050", "薄荷" to "#66CC99", "青色" to "#008C95",
+        "湖水" to "#00B0F0", "靛藍" to "#3F51B5", "薰衣草" to "#B4A7D6", "玫瑰" to "#C0508B", "棕色" to "#996633")
+    fun lightText(color: Int): Boolean {
+        fun linear(channel: Int): Double { val v=channel/255.0; return if(v<=.04045) v/12.92 else Math.pow((v+.055)/1.055,2.4) }
+        val luminance=.2126*linear((color shr 16) and 255)+.7152*linear((color shr 8) and 255)+.0722*linear(color and 255)
+        return luminance<.179
+    }
+}
 
 /** Stable rows, continuous insertion animation and native edge scrolling while dragging. */
 class TagOrderView @JvmOverloads constructor(context: Context, tags: List<Tag> = emptyList(), private val edit: (Tag)->Unit = {},

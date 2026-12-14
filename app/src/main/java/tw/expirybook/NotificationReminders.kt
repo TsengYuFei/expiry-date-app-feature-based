@@ -5,7 +5,21 @@ import android.app.*
 import android.content.*
 import android.content.pm.PackageManager
 import android.os.Build
+import java.util.Calendar
 import java.util.concurrent.Executors
+
+private val reminderOffsets = listOf(0, 1, 2, 3, 5, 7, 14)
+private val reminderOffsetNames = listOf("當天", "一天前", "兩天前", "三天前", "五天前", "一周前", "兩周前")
+
+val Rules.offsets get() = reminderOffsets
+val Rules.offsetNames get() = reminderOffsetNames
+
+fun Rules.due(item: Stuff): Long = calendar(item.expiry).apply {
+    add(Calendar.DAY_OF_MONTH, -item.days); set(Calendar.HOUR_OF_DAY, item.minute / 60); set(Calendar.MINUTE, item.minute % 60)
+}.timeInMillis
+fun Rules.token(item: Stuff) = "${item.expiry}/${item.days}/${item.minute}"
+
+fun Store.delivered(item: Stuff) { writableDatabase.execSQL("UPDATE Stuff SET delivered=? WHERE id=?",arrayOf<Any>(Rules.token(item),item.id)) }
 
 object Reminders {
     private val worker = Executors.newSingleThreadExecutor()
