@@ -31,25 +31,72 @@ class RulesTest {
         check(listOf(1,4),Filter(query="我的"))
         check(listOf(2),Filter(query="牛奶"))
         check(emptyList(),Filter(query="蘋果牛奶"))
-        check(listOf(2),Filter(tag=3))
-        check(listOf(1,4),Filter(tag=2))
+        check(listOf(2),Filter(tags=TagFilter(tagIds=setOf(3))))
+        check(listOf(1,4),Filter(tags=TagFilter(tagIds=setOf(2))))
         check(listOf(1,2,4),Filter())
-        check(emptyList(),Filter(tag=4))
+        check(emptyList(),Filter(tags=TagFilter(tagIds=setOf(4))))
         check(listOf(5,3),Filter(status=1))
         check(emptyList(),Filter(status=2))
         check(listOf(1,2),Filter(from="2026-09-01",to="2026-12-31"))
         check(listOf(4),Filter(from="2027-01-25"))
         check(emptyList(),Filter(to="2026-07-31"))
-        check(listOf(3),Filter(tag=3,status=1))
-        check(emptyList(),Filter(tag=1,from="2027-01-01"))
+        check(listOf(3),Filter(tags=TagFilter(tagIds=setOf(3)),status=1))
+        check(emptyList(),Filter(tags=TagFilter(tagIds=setOf(1)),from="2027-01-01"))
         check(listOf(5),Filter(query="牛奶",status=1,from="2026-01-25",to="2026-10-05"))
-        check(emptyList(),Filter(tag=2,to="2026-07-01"))
-        check(listOf(1,4),Filter(query="我的",tag=2,from="2026-09-01"))
-        check(emptyList(),Filter(query="牛奶",tag=3,status=1,from="2026-01-25",to="2026-10-05"))
+        check(emptyList(),Filter(tags=TagFilter(tagIds=setOf(2)),to="2026-07-01"))
+        check(listOf(1,4),Filter(query="我的",tags=TagFilter(tagIds=setOf(2)),from="2026-09-01"))
+        check(emptyList(),Filter(query="牛奶",tags=TagFilter(tagIds=setOf(3)),status=1,from="2026-01-25",to="2026-10-05"))
     }
     @Test fun multipleTagsMatchAnySelectedSingleTag() {
         val item=items[0].copy(tags=setOf(1,2,3))
-        for(tag in item.tags) assertEquals(listOf(item),Rules.filter(listOf(item),Filter(tag=tag)))
+        for(tag in item.tags) assertEquals(listOf(item),Rules.filter(listOf(item),Filter(tags=TagFilter(tagIds=setOf(tag)))))
+    }
+    @Test fun groupSearchAndTagRefinementMatchTheChangeSpecification() {
+        val candy = Tag(1,"糖果","標籤",0,0,1)
+        val cookie = Tag(2,"餅乾","標籤",0,1,1)
+        val pudding = Tag(3,"布丁","標籤",0,2,1)
+        val nut = Tag(4,"堅果","標籤",0,3,1)
+        val fridge = Tag(5,"冰箱","標籤",0,0,2)
+        val table = Tag(6,"茶几","標籤",0,1,2)
+        val freezer = Tag(7,"冷凍庫","標籤",0,2,2)
+        val drawer = Tag(8,"抽屜","標籤",0,3,2)
+        val snacks = listOf(candy,cookie,pudding,nut)
+        val locations = listOf(fridge,table,freezer,drawer)
+        val catalog = snacks + locations
+        val today = "2026-12-18"
+        val inventory = listOf(
+            Stuff(1,"巧克力","2027-09-01",today,tags=setOf(1,4,7)),
+            Stuff(2,"巧克力牛奶","2027-10-31",today,tags=setOf(5)),
+            Stuff(3,"果凍","2027-01-25",today,tags=setOf(5,3)),
+            Stuff(4,"糖果","2026-12-31",today,tags=setOf(1)),
+            Stuff(5,"巧克比","2027-09-30",today,tags=setOf(2,6))
+        )
+        fun matches(selection: TagFilter) =
+            Rules.filter(inventory,Filter(tags=selection),catalog).map { it.id }.toSet()
+
+        val location = TagFilter().clickGroup(2,locations)
+        assertEquals(setOf(1L,2L,3L,5L),matches(location))
+        val snack = location.clickGroup(1,snacks)
+        assertEquals(setOf(1L,3L,4L,5L),matches(snack))
+        val expanded = snack.clickGroup(1,snacks)
+        assertTrue(expanded.expanded)
+        val candyOnly = expanded.toggleTag(candy)
+        assertEquals(setOf(1L,4L),matches(candyOnly))
+        val multiple = candyOnly.toggleTag(pudding).clickGroup(2,locations).clickGroup(2,locations).toggleTag(fridge)
+        assertEquals(setOf(1L,3L,4L),matches(multiple))
+        val narrowed = location.toggleTag(fridge).toggleTag(freezer).toggleTag(fridge)
+        assertEquals(setOf(1L),matches(narrowed))
+        assertEquals(inventory.map { it.id }.toSet(),matches(candyOnly.toggleTag(candy)))
+        assertTrue(matches(location.toggleTag(drawer)).isEmpty())
+    }
+
+    @Test fun itemTagsCanBeClearedAndSingleSelectionOnlyReplacesTagsInItsGroup() {
+        val group = TagGroup(1,"零食",0,false,0)
+        val tags = listOf(Tag(3,"餅乾","標籤",0,0,1),Tag(7,"糖果","標籤",0,1,1))
+        assertTrue(Stuff(name="牛奶",expiry="2026-12-18",created="2026-12-18").tags.isEmpty())
+        assertEquals(setOf(7L,8L),selectItemTag(setOf(3L,8L),7,group,tags))
+        assertEquals(setOf(3L,7L,8L),selectItemTag(setOf(3L,8L),7,group.copy(allowsMultiple=true),tags))
+        assertEquals(emptySet<Long>(),selectItemTag(setOf(7L),7,group,tags))
     }
     @Test fun attentionExportIncludesTodayAndSevenDaysExcludesEightDaysAndInactive() {
         val today="2026-10-31"

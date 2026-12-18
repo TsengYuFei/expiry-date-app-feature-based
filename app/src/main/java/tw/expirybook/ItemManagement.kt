@@ -9,13 +9,13 @@ import java.util.TimeZone
 
 data class Stuff(val id: Long = 0, val name: String, val expiry: String, val created: String,
     val status: Int = 0, val note: String = "", val reminder: Boolean = false,
-    val days: Int = 3, val minute: Int = 540, val tags: Set<Long> = setOf(1L), val delivered: String? = null)
+    val days: Int = 3, val minute: Int = 540, val tags: Set<Long> = emptySet(), val delivered: String? = null)
 
 fun Store.items(): List<Stuff> {
     val links = mutableMapOf<Long,MutableSet<Long>>()
     readableDatabase.rawQuery("SELECT stuff,tag FROM Stuff_Tag", null).use { c -> while(c.moveToNext()) links.getOrPut(c.getLong(0)){mutableSetOf()}.add(c.getLong(1)) }
     return readableDatabase.rawQuery("SELECT id,name,expiryDate,createDate,status,note,reminder,reminder_days,reminder_minute,delivered FROM Stuff",null).use { c ->
-        buildList { while(c.moveToNext()) add(Stuff(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getInt(4),c.getString(5),c.getInt(6)==1,c.getInt(7),c.getInt(8),links[c.getLong(0)]?.toSet() ?: setOf(1L),c.getString(9))) }
+        buildList { while(c.moveToNext()) add(Stuff(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getInt(4),c.getString(5),c.getInt(6)==1,c.getInt(7),c.getInt(8),links[c.getLong(0)]?.toSet().orEmpty(),c.getString(9))) }
     }
 }
 fun Store.save(item: Stuff): Long {
@@ -24,6 +24,12 @@ fun Store.save(item: Stuff): Long {
     require(item.days in Rules.offsets && item.minute in 0..1439)
     var id = item.id
     transaction { db ->
+        if (item.tags.isNotEmpty()) {
+            val selected = tags().filter { it.id in item.tags }
+            require(selected.size == item.tags.size) { "選取的標籤已不存在" }
+            val counts = selected.groupingBy { it.groupId }.eachCount()
+            require(tagGroups().none { !it.allowsMultiple && (counts[it.id] ?: 0) > 1 }) { "同一單選群組只能選一個標籤" }
+        }
         val old = if(id == 0L) null else items().find { it.id == id }
         val v = ContentValues().apply {
             put("name",item.name.trim()); put("expiryDate",item.expiry); put("createDate",old?.created ?: item.created)
@@ -33,7 +39,7 @@ fun Store.save(item: Stuff): Long {
         }
         if(id==0L) id=db.insertOrThrow("Stuff",null,v) else check(db.update("Stuff",v,"id=?",arrayOf(id.toString()))==1)
         db.delete("Stuff_Tag","stuff=?",arrayOf(id.toString()))
-        item.tags.ifEmpty { setOf(1L) }.forEach { tag -> db.execSQL("INSERT INTO Stuff_Tag(stuff,tag) VALUES(?,?)",arrayOf(id,tag)) }
+        item.tags.forEach { tag -> db.execSQL("INSERT INTO Stuff_Tag(stuff,tag) VALUES(?,?)",arrayOf(id,tag)) }
     }
     return id
 }

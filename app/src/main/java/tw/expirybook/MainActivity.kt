@@ -26,7 +26,9 @@ class MainActivity : Activity() {
     private val surface=AtelierPalette.surface
     private val border=AtelierPalette.line
     private val rust=AtelierPalette.rose
+    private var groupDraft: LongArray?=null
     private var tagDraft: LongArray?=null
+    private var managedGroupId: Long?=null
     private var tagOrder: TagOrderView?=null
     private var tagSavedIds=emptyList<Long>()
     private lateinit var pageScroll: ScrollView
@@ -38,9 +40,16 @@ class MainActivity : Activity() {
     private val dateRefresh=object: Runnable { override fun run() { if(page=="home" && shownDate!=Rules.today()) { shownDate=Rules.today(); home() }; handler.postDelayed(this,60000) } }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state); store=Store(this)
-        if(state!=null) filter=Filter(state.getString("query", ""),state.getLong("tag",-1).takeIf { it>=0 },state.getInt("status"),state.getString("from"),state.getString("to"))
+        if (state != null) {
+            filter = Filter(state.getString("query", ""), state.getInt("status"), state.getString("from"), state.getString("to"),
+                TagFilter(state.getLong("filterGroup").takeIf { it > 0 },
+                    state.getLongArray("filterTags")?.toSet().orEmpty(),
+                    state.getLong("focusedGroup").takeIf { it > 0 }, state.getBoolean("expandedFilter")))
+            groupDraft = state.getLongArray("groupDraft")
+            tagDraft = state.getLongArray("tagDraft")
+            managedGroupId = state.getLong("managedGroup").takeIf { it > 0 }
+        }
         if(Build.VERSION.SDK_INT>=33) onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { navigateBack() }
-        tagDraft=state?.getLongArray("tagDraft")
         home()
         if(state==null) openIntent(intent) else {
             val id=state.getLong("opened",0)
@@ -50,7 +59,9 @@ class MainActivity : Activity() {
                 "settings" -> settingsMenu()
                 "notifications" -> notifications(state.getBundle("draft"))
                 "tags" -> tagsPage()
-                "tagEdit" -> tagEditor(store.tags().find { it.id==id },state.getBundle("draft"))
+                "groupTags" -> showManagedGroup()
+                "groupEdit" -> groupEditor(store.tagGroups().find { it.id==id },state.getBundle("draft"))
+                "tagEdit" -> managedGroup()?.let { tagEditor(it,store.tags().find { tag -> tag.id==id },state.getBundle("draft")) } ?: tagsPage()
                 "date" -> dateFilter()
             }
         }
@@ -58,14 +69,38 @@ class MainActivity : Activity() {
     override fun onResume() { super.onResume(); Reminders.refresh(this); handler.postDelayed(dateRefresh,60000) }
     override fun onPause() { super.onPause(); handler.removeCallbacks(dateRefresh) }
     override fun onDestroy() { store.close(); super.onDestroy() }
-    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); if(page=="tags") tagDraft=tagOrder?.orderedIds?.toLongArray(); out.putLongArray("tagDraft",tagDraft); out.putString("query",filter.query); out.putLong("tag",filter.tag ?: -1); out.putInt("status",filter.status); out.putString("from",filter.from); out.putString("to",filter.to); out.putString("page",page); out.putLong("opened",opened); out.putBundle("draft",captureDraft?.invoke()) }
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putLongArray("groupDraft",groupDraft)
+        out.putLongArray("tagDraft",tagDraft)
+        out.putLong("managedGroup",managedGroupId ?: 0)
+        out.putString("query",filter.query)
+        out.putLong("filterGroup",filter.tags.groupId ?: 0)
+        out.putLongArray("filterTags",filter.tags.tagIds.toLongArray())
+        out.putLong("focusedGroup",filter.tags.focusedGroup ?: 0)
+        out.putBoolean("expandedFilter",filter.tags.expanded)
+        out.putInt("status",filter.status)
+        out.putString("from",filter.from)
+        out.putString("to",filter.to)
+        out.putString("page",page)
+        out.putLong("opened",opened)
+        out.putBundle("draft",captureDraft?.invoke())
+    }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); openIntent(intent) }
     private fun openIntent(intent: Intent) { val id=intent.getLongExtra("item",0); if(id!=0L && store.items().any { it.id==id }) detail(id) }
     // API 33+ uses the native OnBackInvokedDispatcher registered above; this handles API 24–32.
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Deprecated("Platform back compatibility") override fun onBackPressed() { navigateBack() }
     private fun navigateBack() {
-        when(page) { "home" -> finish(); "edit" -> confirm("放棄尚未儲存的修改？") { if(opened==0L) home() else detail(opened) }; "tags" -> leaveTags(); "notifications" -> settingsMenu(); "tagEdit" -> confirm("放棄尚未儲存的修改？") { tagsPage() }; else -> home() }
+        when(page) {
+            "home" -> finish()
+            "edit" -> confirm("放棄尚未儲存的修改？") { if(opened==0L) home() else detail(opened) }
+            "tags" -> leaveTagOrder(false)
+            "groupTags" -> leaveTagOrder(true)
+            "notifications" -> settingsMenu()
+            "tagEdit", "groupEdit" -> confirm("放棄尚未儲存的修改？") { showManagedGroup() }
+            else -> home()
+        }
     }
     private fun dp(n: Int)=(n*resources.displayMetrics.density).toInt()
     private fun text(value: String,size: Float=16f,bold: Boolean=false)=TextView(this).apply { text=value; textSize=size; setTextColor(ink); typeface=Typeface.create(if(bold) "sans-serif-medium" else "sans-serif",Typeface.NORMAL); setPadding(0,dp(5),0,dp(5)); includeFontPadding=false }
@@ -145,19 +180,50 @@ class MainActivity : Activity() {
     private fun attempt(block: ()->Unit) { try { block() } catch(e: IllegalArgumentException) { toast(e.message ?: "資料有誤") } }
     private fun confirm(title: String,positive: String="確定",action: ()->Unit) { AlertDialog.Builder(this).setTitle(title).setNegativeButton("取消",null).setPositiveButton(positive) { _,_->action() }.show() }
     private fun saveAction(block: ()->Unit) { attempt { block(); Reminders.refresh(this) } }
-    private fun tagText(tag: Tag)=tag.name
-    private fun tagChip(tag: Tag,selected: Boolean=false,action: ()->Unit): Button = button(tag.name,action).apply {
+    private fun tagChip(tag: Tag,selected: Boolean=false,change: (() -> Unit)?): Button = button(tag.name) { change?.invoke() }.apply {
         val foreground=if(selected) onColor(tag.color) else ink
         setTextColor(foreground); textSize=12f; isSelected=selected
-        setCompoundDrawablesRelativeWithIntrinsicBounds(glyph(tag.icon,if(selected) foreground else tag.color,16),null,glyph(if(selected) "check" else "plus",foreground,15),null); compoundDrawablePadding=dp(6)
+        val indicator = change?.let { glyph(if(selected) "check" else "plus",foreground,15) }
+        setCompoundDrawablesRelativeWithIntrinsicBounds(glyph(tag.icon,if(selected) foreground else tag.color,16),null,indicator,null); compoundDrawablePadding=dp(6)
         background=shape(if(selected) tag.color else paper,12,if(selected) tag.color else border)
         minHeight=dp(48); minimumHeight=dp(48); setPadding(dp(10),dp(7),dp(10),dp(7)); minWidth=0; minimumWidth=0
-        contentDescription="標籤 ${tag.name} ${if(selected) "已選取" else "未選取"}"
-        accessibilityDelegate=object: View.AccessibilityDelegate() { override fun onInitializeAccessibilityNodeInfo(host: View,info: android.view.accessibility.AccessibilityNodeInfo) { super.onInitializeAccessibilityNodeInfo(host,info); info.isCheckable=true; info.isChecked=selected } }
+        if (change == null) {
+            isClickable=false
+            isFocusable=false
+            contentDescription=tag.name
+        } else {
+            contentDescription="標籤 ${tag.name} ${if(selected) "已選取" else "未選取"}"
+            accessibilityDelegate=object: View.AccessibilityDelegate() { override fun onInitializeAccessibilityNodeInfo(host: View,info: android.view.accessibility.AccessibilityNodeInfo) { super.onInitializeAccessibilityNodeInfo(host,info); info.isCheckable=true; info.isChecked=selected } }
+        }
     }
-    private fun chips(tags: List<Tag>,selected: Set<Long>,change: (Long)->Unit): LinearLayout {
+    private fun chips(tags: List<Tag>,selected: Set<Long> = emptySet(),change: ((Tag)->Unit)? = null): LinearLayout {
         val wrap=column()
-        tags.chunked(2).forEach { group -> val r=row(); group.forEach { t -> r.addView(tagChip(t,t.id in selected) { change(t.id) },LinearLayout.LayoutParams(0,-2,1f).apply { setMargins(0,dp(4),dp(6),dp(4)) }) }; if(group.size<2) r.addView(View(this),LinearLayout.LayoutParams(0,1,(2-group.size).toFloat())); wrap.addView(r) }; return wrap
+        tags.chunked(2).forEach { pair ->
+            val line = row()
+            pair.forEach { tag ->
+                line.addView(tagChip(tag,tag.id in selected,change?.let { { it(tag) } }),
+                    LinearLayout.LayoutParams(0,-2,1f).apply { setMargins(0,dp(4),dp(6),dp(4)) })
+            }
+            if (pair.size == 1) line.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
+            wrap.addView(line)
+        }
+        return wrap
+    }
+
+    private fun groupButton(group: TagGroup,selected: Boolean,expanded: Boolean,action: ()->Unit) =
+        button(group.name,action).apply {
+            val foreground = if (selected) onColor(group.color) else ink
+            setTextColor(foreground)
+            background = shape(if (selected) group.color else paper,12,group.color)
+            isSelected = selected
+            val icon = if (expanded) "down" else "arrow"
+            setCompoundDrawablesRelativeWithIntrinsicBounds(null,null,glyph(icon,foreground,16),null)
+            compoundDrawablePadding = dp(6)
+            stateDescriptionCompat(if (expanded) "已展開" else "未展開")
+        }
+
+    private fun View.stateDescriptionCompat(label: String) {
+        if (Build.VERSION.SDK_INT >= 30) stateDescription = label
     }
     private fun home() {
         start("home","有效期限簿")
@@ -181,12 +247,15 @@ class MainActivity : Activity() {
         val searchRow=row()
         val search=field("搜尋名稱或備註",filter.query).apply { textSize=14f; setPadding(dp(12),dp(10),dp(12),dp(10)); background=shape(paper,14,border); minHeight=dp(48); setCompoundDrawablesRelativeWithIntrinsicBounds(glyph("search",green,18),null,null,null); compoundDrawablePadding=dp(8) }
         searchRow.addView(search,LinearLayout.LayoutParams(0,dp(48),1f).apply { rightMargin=dp(6) }); searchRow.addView(iconButton("calendar","日期篩選",green) { dateFilter() }); content.addView(searchRow)
-        val allTags=store.tags(); if(filter.tag!=null && allTags.none { it.id==filter.tag }) filter=filter.copy(tag=null)
+        val allTags=store.tags()
+        val groups=store.tagGroups()
+        val tagsByGroup=allTags.groupBy { it.groupId }
+        filter=filter.copy(tags=filter.tags.withAvailable(groups,allTags))
         val categories=row().apply { setPadding(0,dp(10),0,dp(8)) }
-        val all=button("全部") { filter=filter.copy(tag=null); home() }.apply { background=shape(if(filter.tag==null) green else surface,8); setTextColor(if(filter.tag==null) Color.WHITE else ink); minWidth=0; minimumWidth=0 }
-        categories.addView(all,LinearLayout.LayoutParams(-2,dp(44)).apply { rightMargin=dp(6) })
-        allTags.forEach { tag -> categories.addView(tagChip(tag,filter.tag==tag.id) { filter=filter.copy(tag=if(filter.tag==tag.id) null else tag.id); home() }.apply { contentDescription="標籤 ${tag.name} ${if(filter.tag==tag.id) "已選取" else "未選取"}" },LinearLayout.LayoutParams(-2,dp(44)).apply { rightMargin=dp(6) }) }
-        content.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled=false; addView(categories) },LinearLayout.LayoutParams(-1,-2))
+        val categoryScroll=HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled=false; addView(categories) }
+        content.addView(categoryScroll,LinearLayout.LayoutParams(-1,-2))
+        val tagFilters=column()
+        content.addView(tagFilters)
         val bar=row()
         val status=button(Rules.statuses[filter.status]) {}.apply {
             contentDescription="狀態篩選"; background=shape(Color.TRANSPARENT,0); setPadding(0,0,dp(8),0); gravity=Gravity.CENTER_VERTICAL or Gravity.START; textSize=13f
@@ -200,7 +269,7 @@ class MainActivity : Activity() {
         content.addView(cards)
         root.addView(homeScroll,LinearLayout.LayoutParams(-1,0,1f))
         fun render() {
-            list.removeAllViews(); val items=Rules.filter(store.items(),filter)
+            list.removeAllViews(); val items=Rules.filter(store.items(),filter,allTags)
             if(items.isEmpty()) { list.addView(ImageView(this).apply { setImageResource(R.drawable.illustration_garden); importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO },LinearLayout.LayoutParams(-1,dp(120))); list.addView(text("這裡空空的QQ",14f).apply { setTextColor(muted); gravity=Gravity.CENTER }) }
             items.forEach { item ->
                 val days=Rules.remaining(item.expiry,today); val phase=Rules.expiryPhase(item.expiry,today)
@@ -209,7 +278,7 @@ class MainActivity : Activity() {
                 val fg=stateColor
                 val entry=column().apply { background=panel(paper,border); setPadding(dp(12),dp(10),dp(12),dp(2)); isClickable=true; setOnClickListener { detail(item.id) }; contentDescription="${item.name}，${Rules.expiryText(item.expiry)}，查看資訊" }
                 val main=row().apply { gravity=Gravity.TOP; isBaselineAligned=false }
-                val tags=allTags.filter { it.id in item.tags }; val cover=tags.firstOrNull { it.id!=1L } ?: tags.firstOrNull()
+                val tags=allTags.filter { it.id in item.tags }; val cover=tags.firstOrNull()
                 main.addView(ImageView(this).apply { background=shape(wash(cover?.color ?: green,.15f),12); setImageDrawable(glyph(cover?.icon ?: "日用品",cover?.color ?: green,23)); setPadding(dp(10),dp(10),dp(10),dp(10)); importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO },LinearLayout.LayoutParams(dp(44),dp(44)).apply { rightMargin=dp(10); topMargin=dp(3) })
                 val info=column()
                 info.addView(text(item.name,16f,true).apply { setPadding(0,0,0,dp(5)) })
@@ -230,6 +299,37 @@ class MainActivity : Activity() {
                 entry.addView(actions); list.addView(entry,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(8) })
             }
         }
+        fun drawCategoryFilters() {
+            val scrollX = categoryScroll.scrollX
+            categories.removeAllViews()
+            tagFilters.removeAllViews()
+            val current = filter.tags
+            fun addCategory(view: View) {
+                categories.addView(view,LinearLayout.LayoutParams(-2,dp(48)).apply { rightMargin=dp(6) })
+            }
+            fun update(next: TagFilter) {
+                filter=filter.copy(tags=next)
+                drawCategoryFilters()
+                render()
+            }
+            addCategory(button("全部") { update(TagFilter()) }.apply {
+                background=shape(if(current.isEmpty) green else surface,8)
+                setTextColor(if(current.isEmpty) Color.WHITE else ink)
+                isSelected=current.isEmpty
+            })
+            groups.find { it.id == current.scopeGroup(allTags) }?.let { scope ->
+                tagFilters.addView(text("搜尋範圍：${scope.name}",12f).apply { setTextColor(muted) })
+            }
+            for (group in groups) {
+                val groupTags=tagsByGroup[group.id].orEmpty()
+                val selected=current.groupId==group.id || groupTags.any { it.id in current.tagIds }
+                val expanded=current.expanded && current.focusedGroup==group.id
+                addCategory(groupButton(group,selected,expanded) { update(current.clickGroup(group.id,groupTags)) })
+                if (expanded) tagFilters.addView(chips(groupTags,current.tagIds) { update(current.toggleTag(it)) })
+            }
+            categoryScroll.post { categoryScroll.scrollTo(scrollX,0) }
+        }
+        drawCategoryFilters()
         search.addTextChangedListener(object: TextWatcher { override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int) {}; override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int) { filter=filter.copy(query=s.toString()); render() }; override fun afterTextChanged(s: Editable?) {} }); render()
         val nav=row().apply { setPadding(0,dp(8),0,0); gravity=Gravity.CENTER }
         nav.addView(button("新增物品") { edit(null) }.apply { setTextColor(Color.WHITE); background=shape(green,14); setCompoundDrawablesRelativeWithIntrinsicBounds(glyph("plus",Color.WHITE,20),null,null,null); compoundDrawablePadding=dp(8) },LinearLayout.LayoutParams(-1,dp(48))); root.addView(nav)
@@ -286,7 +386,7 @@ class MainActivity : Activity() {
         val item=store.items().find { it.id==id } ?: return home(); opened=id
         val body=start("detail","物品資訊")
         headerBar.addView(iconButton("edit","編輯",muted) { edit(item) }); headerBar.addView(iconButton("trash","刪除",rust) { deleteItem(item) })
-        val tags=store.tags().filter { it.id in item.tags }; val color=(tags.firstOrNull { it.id!=1L } ?: tags.firstOrNull())?.color ?: green
+        val tags=store.tags().filter { it.id in item.tags }
         val date=item.expiry.split('-'); val days=Rules.remaining(item.expiry)
         val portrait=row().apply { gravity=Gravity.CENTER_VERTICAL; setPadding(0,dp(20),0,dp(24)) }
         val stamp=column().apply { gravity=Gravity.CENTER; background=panel(paper,border); setPadding(dp(10),dp(16),dp(10),dp(16)) }
@@ -294,7 +394,7 @@ class MainActivity : Activity() {
         stamp.addView(text(date[2],48f).apply { typeface=Typeface.create("serif",Typeface.NORMAL); gravity=Gravity.CENTER })
         portrait.addView(stamp,LinearLayout.LayoutParams(dp(104),-2).apply { rightMargin=dp(20) })
         val title=column(); title.addView(text(item.name,27f,false)); title.addView(text(Rules.expiryText(item.expiry),13f).apply { setTextColor(if(days<0) rust else muted) }); portrait.addView(title,LinearLayout.LayoutParams(0,-2,1f)); body.addView(portrait)
-        body.addView(chips(tags,emptySet()) {}.apply { for(i in 0 until childCount) { val r=getChildAt(i) as ViewGroup; for(j in 0 until r.childCount) { r.getChildAt(j).isClickable=false; r.getChildAt(j).isFocusable=false } } })
+        if (tags.isNotEmpty()) body.addView(chips(tags))
         spacer(body,24); rule(body)
         val state=row(); state.addView(text("狀態",12f).apply { setTextColor(muted) },LinearLayout.LayoutParams(0,-2,1f)); state.addView(text(Rules.statuses[item.status],15f)); body.addView(state)
         val created=row(); created.addView(text("建立日期",12f).apply { setTextColor(muted) },LinearLayout.LayoutParams(0,-2,1f)); created.addView(text(Rules.roc(item.created),15f)); body.addView(created)
@@ -316,9 +416,27 @@ class MainActivity : Activity() {
         val date=button(Rules.roc(expiry)) {}.apply { contentDescription="有效期限"; textSize=20f; background=shape(surface,8,border); setCompoundDrawablesRelativeWithIntrinsicBounds(glyph("calendar",ink,20),null,null,null); compoundDrawablePadding=dp(18); gravity=Gravity.CENTER_VERTICAL or Gravity.START; layoutParams=LinearLayout.LayoutParams(-1,dp(64)).apply { topMargin=dp(8); bottomMargin=dp(12) } }
         date.setOnClickListener { pickDate(expiry) { expiry=it; date.text=Rules.roc(it) } }; body.addView(date)
         section(body,"分類")
-        val selected=(draft?.getLongArray("tags")?.toSet() ?: item?.tags ?: setOf(1L)).toMutableSet()
+        val groups=store.tagGroups()
+        val tagsByGroup=store.tags().groupBy { it.groupId }
+        var selected=draft?.getLongArray("tags")?.toSet() ?: item?.tags.orEmpty()
+        val expandedGroups=draft?.getLongArray("expandedGroups")?.toMutableSet() ?: mutableSetOf()
         val tagArea=column(); body.addView(tagArea)
-        fun drawTags() { tagArea.removeAllViews(); tagArea.addView(chips(store.tags(),selected) { if(!selected.add(it)) selected.remove(it); drawTags() }) }; drawTags()
+        fun drawTags() {
+            tagArea.removeAllViews()
+            for (group in groups) {
+                val groupTags=tagsByGroup[group.id].orEmpty()
+                val expanded=group.id in expandedGroups
+                tagArea.addView(groupButton(group,groupTags.any { it.id in selected },expanded) {
+                    if (expanded) expandedGroups.remove(group.id) else expandedGroups.add(group.id)
+                    drawTags()
+                })
+                if (expanded) tagArea.addView(chips(groupTags,selected) {
+                    selected=selectItemTag(selected,it.id,group,groupTags)
+                    drawTags()
+                })
+            }
+        }
+        drawTags()
         section(body,"備註"); val note=field("備註",draft?.getString("note") ?: item?.note ?: "",true); body.addView(note)
         val enabled=Switch(this).apply { text="到期提醒"; contentDescription="開啟此物品提醒"; isChecked=draft?.getBoolean("reminder") ?: item?.reminder ?: false; isEnabled=store.enabled }; styleSwitch(enabled); body.addView(enabled)
         var days=draft?.getInt("days") ?: item?.days ?: store.setting("days").toInt()
@@ -335,7 +453,7 @@ class MainActivity : Activity() {
             val id=store.save(next); toast(if(item==null) "成功新增物品" else "修改成功")
             if(enabled.isChecked && store.enabled) requestNotifications(); detail(id)
         } }
-        captureDraft={ Bundle().apply { putString("name",name.text.toString()); putString("expiry",expiry); putString("note",note.text.toString()); putBoolean("reminder",enabled.isChecked); putInt("days",days); putInt("minute",minute); putLongArray("tags",selected.toLongArray()) } }
+        captureDraft={ Bundle().apply { putString("name",name.text.toString()); putString("expiry",expiry); putString("note",note.text.toString()); putBoolean("reminder",enabled.isChecked); putInt("days",days); putInt("minute",minute); putLongArray("tags",selected.toLongArray()); putLongArray("expandedGroups",expandedGroups.toLongArray()) } }
     }
     private fun settingsMenu() {
         val body=start("settings","設定")
@@ -345,7 +463,7 @@ class MainActivity : Activity() {
             val words=column(); words.addView(text(label,16f,true)); words.addView(text(detail,11f).apply { setTextColor(muted) }); line.addView(words,LinearLayout.LayoutParams(0,-2,1f).apply { leftMargin=dp(12) }); line.addView(ImageView(this).apply { setImageDrawable(glyph("arrow",green,18)) },LinearLayout.LayoutParams(dp(24),dp(36)))
             body.addView(line,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(10) })
         }
-        entry("標籤管理","${store.tags().size} 個標籤","標籤") { tagsPage() }; entry("通知管理",if(store.enabled) "通知已開啟" else "通知已暫停","bell") { notifications() }
+        entry("標籤管理","${store.tagGroups().size} 個群組","標籤") { tagsPage() }; entry("通知管理",if(store.enabled) "通知已開啟" else "通知已暫停","bell") { notifications() }
         entry("匯出 MCP 資料","全部物品與標籤 · JSON","export") { exportMcpData() }
     }
     private fun exportMcpData() {
@@ -392,46 +510,153 @@ class MainActivity : Activity() {
     }
     private fun requestNotifications() { if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),100) }
     override fun onRequestPermissionsResult(requestCode: Int,permissions: Array<out String>,results: IntArray) { super.onRequestPermissionsResult(requestCode,permissions,results); Reminders.refresh(this) }
+    private fun managedGroup() = store.tagGroups().find { it.id == managedGroupId }
+
+    private fun showManagedGroup() {
+        val group = managedGroup()
+        if (group == null) tagsPage() else tagOrderPage(group)
+    }
+
     private fun tagsPage() {
-        start("tags","標籤管理") { leaveTags() }
+        managedGroupId = null
+        tagDraft = null
+        tagOrderPage(null)
+    }
+
+    private fun tagOrderPage(group: TagGroup?) {
+        val isGroupPage = group != null
+        start(if (isGroupPage) "groupTags" else "tags",group?.name ?: "標籤管理") { leaveTagOrder(isGroupPage) }
         root.removeView(pageScroll)
-        headerBar.addView(iconButton("plus","新增標籤") { tagDraft=tagOrder?.orderedIds?.toLongArray(); tagEditor(null) })
+        if (group == null) {
+            headerBar.addView(iconButton("plus","新增標籤群組") { groupEditor(null) })
+        } else {
+            headerBar.addView(iconButton("edit","編輯群組") { groupEditor(group) })
+            headerBar.addView(iconButton("plus","新增標籤") { tagEditor(group,null) })
+            root.addView(text(if (group.allowsMultiple) "可複選標籤" else "僅供單選",13f).apply { setTextColor(muted) })
+        }
         root.addView(text("長按拖曳 · 點選握把可逐格移動",12f).apply { setTextColor(muted); setPadding(dp(4),dp(14),0,dp(10)) })
-        val saved=store.tags(); tagSavedIds=saved.map { it.id }
+        val saved: List<TagOrderEntry> = if (group == null) store.tagGroups() else store.tags().filter { it.groupId == group.id }
+        tagSavedIds=saved.map { it.id }
         val byId=saved.associateBy { it.id }
-        val draft=(tagDraft?.toList() ?: tagSavedIds).filter { it in byId }.distinct()
+        val draft=((if (isGroupPage) tagDraft else groupDraft)?.toList() ?: tagSavedIds).filter { it in byId }
         val ordered=(draft+tagSavedIds.filter { it !in draft }).map { byId.getValue(it) }
         val footer=row().apply { setPadding(0,dp(8),0,dp(4)) }
+        fun clearDraft() { if (isGroupPage) tagDraft=null else groupDraft=null }
         val save=button("儲存排序") {
-            tagOrder?.let { store.reorder(it.orderedIds) }; tagDraft=null; toast("排序已儲存"); tagsPage()
+            attempt {
+                val ids = checkNotNull(tagOrder).orderedIds
+                if (group == null) store.reorderGroups(ids) else store.reorderTags(group.id,ids)
+                clearDraft()
+                toast("排序已儲存")
+                showManagedGroup()
+            }
         }
         fun updateState() {
             val dirty=tagOrder?.orderedIds!=tagSavedIds
             save.isEnabled=dirty; save.alpha=if(dirty) 1f else .4f
         }
-        val list=TagOrderView(this,ordered,{ tag -> tagDraft=tagOrder?.orderedIds?.toLongArray(); tagEditor(tag) }) {
-            tagDraft=tagOrder?.orderedIds?.toLongArray(); updateState()
+        val list=TagOrderView(this,if (isGroupPage) "標籤排序清單" else "標籤群組排序清單",ordered,{ id ->
+            if (group == null) {
+                managedGroupId=id
+                showManagedGroup()
+            } else {
+                store.tags().find { it.id == id && it.groupId == group.id }?.let { tagEditor(group,it) }
+            }
+        }) {
+            val ids = tagOrder?.orderedIds?.toLongArray()
+            if (isGroupPage) tagDraft=ids else groupDraft=ids
+            updateState()
         }
         tagOrder=list; root.addView(list,LinearLayout.LayoutParams(-1,0,1f)); updateState()
-        footer.addView(iconButton("restore","復原排序",muted) { tagDraft=null; tagsPage() })
+        footer.addView(iconButton("restore","復原排序",muted) { clearDraft(); showManagedGroup() })
         footer.addView(View(this),LinearLayout.LayoutParams(0,1,1f)); footer.addView(save,LinearLayout.LayoutParams(dp(132),dp(48))); root.addView(footer)
     }
-    private fun leaveTags() {
-        if(tagOrder?.orderedIds!=tagSavedIds) confirm("放棄尚未儲存的排序？") { tagDraft=null; settingsMenu() }
-        else { tagDraft=null; settingsMenu() }
+    private fun leaveTagOrder(isGroupPage: Boolean) {
+        val exit = {
+            if (isGroupPage) tagsPage() else {
+                groupDraft=null
+                settingsMenu()
+            }
+        }
+        if(tagOrder?.orderedIds!=tagSavedIds) confirm("放棄尚未儲存的排序？",action=exit) else exit()
     }
-    private fun tagEditor(tag: Tag?,draft: Bundle?=null) {
+
+    private fun pickerCell(row: LinearLayout,view: View) {
+        val frame=FrameLayout(this)
+        frame.addView(view,FrameLayout.LayoutParams(dp(48),dp(48),Gravity.CENTER))
+        row.addView(frame,LinearLayout.LayoutParams(0,dp(60),1f))
+    }
+
+    private fun drawSwatches(area: LinearLayout,options: List<Pair<String,Int>>,selected: Int,onSelect: (Int)->Unit) {
+        area.removeAllViews()
+        options.chunked(5).forEach { choices ->
+            val line=row()
+            choices.forEach { (label,color) ->
+                pickerCell(line,iconButton("check","顏色 $label",ink) { onSelect(color) }.apply {
+                    setImageDrawable(if(selected==color) glyph("check",onColor(color),20) else null)
+                    background=shape(color,24,border)
+                    isSelected=selected==color
+                })
+            }
+            repeat(5-choices.size) { pickerCell(line,View(this)) }
+            area.addView(line)
+        }
+    }
+
+    private fun groupEditor(group: TagGroup?,draft: Bundle?=null) {
+        opened=group?.id ?: 0
+        val body=start("groupEdit",if (group == null) "新增標籤群組" else "編輯標籤群組") { navigateBack() }
+        val name=field("標籤群組名稱",draft?.getString("name") ?: group?.name.orEmpty())
+        body.addView(name)
+        val multiple=Switch(this).apply {
+            text="可複選標籤"
+            isChecked=draft?.getBoolean("multiple") ?: group?.allowsMultiple ?: true
+        }
+        styleSwitch(multiple)
+        body.addView(multiple)
+        body.addView(text("群組主色",14f,true))
+        var color=draft?.getInt("color") ?: group?.color ?: TagStyles.defaultColor
+        val swatches=column()
+        body.addView(swatches)
+        val groupColors=listOf(TagStyles.defaultGroupColorName to TagStyles.defaultColor) +
+            colors.map { (label,hex) -> label to Color.parseColor(hex) }
+        fun drawColors() { drawSwatches(swatches,groupColors,color) { color=it; drawColors() } }
+        drawColors()
+        val delete = group?.let {
+            iconButton("trash","刪除",rust) { attempt {
+                store.requireGroupDeletable(group.id)
+                confirm("刪除「${group.name}」及其中的所有標籤？","刪除") { attempt {
+                    store.deleteTagGroup(group.id)
+                    toast("刪除成功")
+                    tagsPage()
+                } }
+            } }
+        }
+        pinAction(if(group==null) "新增" else "儲存",delete) { attempt {
+            store.saveTagGroup(group?.id,name.text.toString(),color,multiple.isChecked)
+            toast(if(group==null) "成功新增標籤群組" else "修改成功")
+            showManagedGroup()
+        } }
+        captureDraft={ Bundle().apply { putString("name",name.text.toString()); putInt("color",color); putBoolean("multiple",multiple.isChecked) } }
+    }
+
+    private fun tagEditor(parent: TagGroup,tag: Tag?,draft: Bundle?=null) {
         opened=tag?.id ?: 0
-        val body=start("tagEdit",if(tag==null) "新增標籤" else "編輯標籤") { tagsPage() }
+        val body=start("tagEdit",if(tag==null) "新增標籤" else "編輯標籤") { navigateBack() }
         val name=field("標籤名稱",draft?.getString("name") ?: tag?.name ?: ""); body.addView(name)
-        var icon=draft?.getString("icon") ?: tag?.icon ?: "標籤"; var color=draft?.getInt("color") ?: tag?.color ?: Color.parseColor(colors[0].second)
+        val groups=store.tagGroups()
+        var group=groups.find { it.id == draft?.getLong("group") } ?: parent
+        val groupButton=button("群組：${group.name}") {}
+        body.addView(groupButton)
+        var icon=draft?.getString("icon") ?: tag?.icon ?: "標籤"
+        var color=draft?.getInt("color") ?: tag?.color ?: group.color
         val preview=row().apply { setPadding(0,dp(20),0,dp(24)) }
         val mark=ImageView(this); preview.addView(mark,LinearLayout.LayoutParams(dp(76),dp(76)).apply { rightMargin=dp(18) })
         val sample=text("",23f); preview.addView(sample,LinearLayout.LayoutParams(0,-2,1f)); body.addView(preview)
         fun updatePreview() { sample.text=name.text.toString().ifBlank { "標籤" }; mark.background=shape(wash(color,.55f),38); mark.setPadding(dp(21),dp(21),dp(21),dp(21)); mark.setImageDrawable(glyph(icon,ink,34)) }
         val tabs=row(); body.addView(tabs)
         val iconArea=column(); val swatches=column(); body.addView(iconArea); body.addView(swatches)
-        val colorTab=button("顏色 · 25") {}; val iconTab=button("圖示 · 25") {}
+        val colorTab=button("色系") {}; val iconTab=button("圖示") {}
         fun selectTab(showIcons: Boolean) {
             iconArea.visibility=if(showIcons) View.VISIBLE else View.GONE; swatches.visibility=if(showIcons) View.GONE else View.VISIBLE
             listOf(colorTab to !showIcons,iconTab to showIcons).forEach { (view,selected) ->
@@ -441,21 +666,48 @@ class MainActivity : Activity() {
         }
         colorTab.setOnClickListener { selectTab(false) }; iconTab.setOnClickListener { selectTab(true) }
         tabs.addView(colorTab,LinearLayout.LayoutParams(0,dp(48),1f).apply { rightMargin=dp(12) }); tabs.addView(iconTab,LinearLayout.LayoutParams(0,dp(48),1f))
-        fun cell(r: LinearLayout,view: View) { val frame=FrameLayout(this); frame.addView(view,FrameLayout.LayoutParams(dp(48),dp(48),Gravity.CENTER)); r.addView(frame,LinearLayout.LayoutParams(0,dp(60),1f)) }
         fun drawIcons() {
             iconArea.removeAllViews(); spacer(iconArea,14)
-            icons.chunked(5).forEach { group -> val r=row(); group.forEach { choice -> cell(r,iconButton(choice,"圖示 $choice",ink) { icon=choice; updatePreview(); drawIcons() }.apply { background=shape(if(icon==choice) wash(color,.5f) else paper,24,if(icon==choice) pigment(color) else border); isSelected=icon==choice }) }; iconArea.addView(r) }
+            icons.chunked(5).forEach { choices -> val r=row(); choices.forEach { choice -> pickerCell(r,iconButton(choice,"圖示 $choice",ink) { icon=choice; updatePreview(); drawIcons() }.apply { background=shape(if(icon==choice) wash(color,.5f) else paper,24,if(icon==choice) pigment(color) else border); isSelected=icon==choice }) }; iconArea.addView(r) }
         }; drawIcons()
         fun drawColors() {
-            swatches.removeAllViews(); spacer(swatches,14)
-            colors.chunked(5).forEach { group -> val r=row(); group.forEach { (label,hex) -> val c=Color.parseColor(hex)
-                cell(r,iconButton("check","顏色 $label",ink) { color=c; updatePreview(); drawColors(); drawIcons() }.apply { setImageDrawable(if(color==c) glyph("check",if(TagStyles.lightText(c)) Color.WHITE else ink,20) else null); background=shape(c,24,border); isSelected=color==c })
-            }; swatches.addView(r) }
+            drawSwatches(swatches,TagStyles.shades(group.color),color) {
+                color=it
+                updatePreview()
+                drawColors()
+                drawIcons()
+            }
         }; drawColors(); updatePreview(); selectTab(false)
-        name.addTextChangedListener(object: TextWatcher { override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int) {}; override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int) { updatePreview() }; override fun afterTextChanged(s: Editable?) {} })
-        pinAction(if(tag==null) "新增" else "儲存",if(tag!=null) iconButton("trash","刪除",rust) { confirm("刪除「${tag.name}」？沒有其他標籤的物品會改為「其他」。","刪除") { store.deleteTag(tag.id); toast("刪除成功"); tagsPage() } } else null) {
-            attempt { store.saveTag(tag?.id,name.text.toString(),icon,color); toast(if(tag==null) "成功新增標籤" else "修改成功"); tagsPage() }
+        groupButton.isEnabled=groups.size > 1
+        groupButton.setOnClickListener {
+            AlertDialog.Builder(this).setTitle("選擇標籤群組")
+                .setSingleChoiceItems(groups.map { it.name }.toTypedArray(),groups.indexOf(group)) { dialog,index ->
+                    val next=groups[index]
+                    if (group.id != next.id) {
+                        group=next
+                        color=group.color
+                        groupButton.text="群組：${group.name}"
+                        drawColors()
+                        drawIcons()
+                        updatePreview()
+                    }
+                    dialog.dismiss()
+                }.setNegativeButton("取消",null).show()
         }
-        captureDraft={ Bundle().apply { putString("name",name.text.toString()); putString("icon",icon); putInt("color",color) } }
+        name.addTextChangedListener(object: TextWatcher { override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int) {}; override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int) { updatePreview() }; override fun afterTextChanged(s: Editable?) {} })
+        val delete = tag?.let {
+            iconButton("trash","刪除",rust) { attempt {
+                store.requireTagDeletable(tag.id)
+                confirm("刪除「${tag.name}」？","刪除") { attempt {
+                    store.deleteTag(tag.id)
+                    toast("刪除成功")
+                    showManagedGroup()
+                } }
+            } }
+        }
+        pinAction(if(tag==null) "新增" else "儲存",delete) {
+            attempt { store.saveTag(group.id,tag?.id,name.text.toString(),icon,color); toast(if(tag==null) "成功新增標籤" else "修改成功"); showManagedGroup() }
+        }
+        captureDraft={ Bundle().apply { putString("name",name.text.toString()); putString("icon",icon); putInt("color",color); putLong("group",group.id) } }
     }
 }
