@@ -31,25 +31,66 @@ class RulesTest {
         check(listOf(1,4),Filter(query="我的"))
         check(listOf(2),Filter(query="牛奶"))
         check(emptyList(),Filter(query="蘋果牛奶"))
-        check(listOf(2),Filter(tag=3))
-        check(listOf(1,4),Filter(tag=2))
+        check(listOf(2),Filter(tags=setOf(3)))
+        check(listOf(1,4),Filter(tags=setOf(2)))
         check(listOf(1,2,4),Filter())
-        check(emptyList(),Filter(tag=4))
+        check(emptyList(),Filter(tags=setOf(4)))
         check(listOf(5,3),Filter(status=1))
         check(emptyList(),Filter(status=2))
         check(listOf(1,2),Filter(from="2026-09-01",to="2026-12-31"))
         check(listOf(4),Filter(from="2027-01-25"))
         check(emptyList(),Filter(to="2026-07-31"))
-        check(listOf(3),Filter(tag=3,status=1))
-        check(emptyList(),Filter(tag=1,from="2027-01-01"))
+        check(listOf(3),Filter(tags=setOf(3),status=1))
+        check(emptyList(),Filter(tags=setOf(1),from="2027-01-01"))
         check(listOf(5),Filter(query="牛奶",status=1,from="2026-01-25",to="2026-10-05"))
-        check(emptyList(),Filter(tag=2,to="2026-07-01"))
-        check(listOf(1,4),Filter(query="我的",tag=2,from="2026-09-01"))
-        check(emptyList(),Filter(query="牛奶",tag=3,status=1,from="2026-01-25",to="2026-10-05"))
+        check(emptyList(),Filter(tags=setOf(2),to="2026-07-01"))
+        check(listOf(1,4),Filter(query="我的",tags=setOf(2),from="2026-09-01"))
+        check(emptyList(),Filter(query="牛奶",tags=setOf(3),status=1,from="2026-01-25",to="2026-10-05"))
     }
     @Test fun multipleTagsMatchAnySelectedSingleTag() {
         val item=items[0].copy(tags=setOf(1,2,3))
-        for(tag in item.tags) assertEquals(listOf(item),Rules.filter(listOf(item),Filter(tag=tag)))
+        for(tag in item.tags) assertEquals(listOf(item),Rules.filter(listOf(item),Filter(tags=setOf(tag))))
+    }
+
+    private val other = 1L
+    private val candy = 2L
+    private val fridge = 3L
+    private val tapToSearchItems = listOf(
+        items[0].copy(tags = setOf(fridge, other)),
+        items[1].copy(tags = setOf(candy, fridge)),
+        items[2].copy(tags = setOf(candy, fridge, other)),
+        items[3].copy(tags = setOf(candy)),
+        items[4].copy(tags = setOf(candy, other))
+    )
+
+    @Test fun detailTagFiltersActiveItems() {
+        val result = Filter().selectOnlyTag(fridge)
+        assertEquals(Filter(tags = setOf(fridge)), result)
+        assertEquals(listOf(1L, 2L), Rules.filter(tapToSearchItems, result).map { it.id })
+    }
+
+    @Test fun detailTagReplacesMultipleHomeTagsAndKeepsStatusAndDate() {
+        val initial = Filter(status = 1, to = "2027-10-01")
+        val beforeTap = initial.toggleTag(candy).toggleTag(other)
+        assertEquals(setOf(candy, other), beforeTap.tags)
+        assertEquals(listOf(5L, 3L), Rules.filter(tapToSearchItems, beforeTap).map { it.id })
+
+        val result = beforeTap.selectOnlyTag(fridge)
+        assertEquals(initial.copy(tags = setOf(fridge)), result)
+        assertEquals(listOf(3L), Rules.filter(tapToSearchItems, result).map { it.id })
+    }
+
+    @Test fun detailTagKeepsTextAndDateBoundsEvenWhenAlreadySelected() {
+        val initial = Filter(
+            query = "我的",
+            tags = setOf(other, fridge),
+            from = "2026-09-01",
+            to = "2026-10-31"
+        )
+        val result = initial.selectOnlyTag(fridge)
+        assertEquals(initial.copy(tags = setOf(fridge)), result)
+        assertEquals(result, result.selectOnlyTag(fridge))
+        assertEquals(listOf(1L), Rules.filter(tapToSearchItems, result).map { it.id })
     }
     @Test fun attentionExportIncludesTodayAndSevenDaysExcludesEightDaysAndInactive() {
         val today="2026-10-31"

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.*
 import android.content.*
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.*
@@ -38,7 +39,17 @@ class MainActivity : Activity() {
     private val dateRefresh=object: Runnable { override fun run() { if(page=="home" && shownDate!=Rules.today()) { shownDate=Rules.today(); home() }; handler.postDelayed(this,60000) } }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state); store=Store(this)
-        if(state!=null) filter=Filter(state.getString("query", ""),state.getLong("tag",-1).takeIf { it>=0 },state.getInt("status"),state.getString("from"),state.getString("to"))
+        if (state != null) {
+            val tags = state.getLongArray("searchTags")?.toSet()
+                ?: setOfNotNull(state.getLong("tag", -1).takeIf { it >= 0 })
+            filter = Filter(
+                query = state.getString("query", ""),
+                tags = tags,
+                status = state.getInt("status"),
+                from = state.getString("from"),
+                to = state.getString("to")
+            )
+        }
         if(Build.VERSION.SDK_INT>=33) onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { navigateBack() }
         tagDraft=state?.getLongArray("tagDraft")
         home()
@@ -58,7 +69,19 @@ class MainActivity : Activity() {
     override fun onResume() { super.onResume(); Reminders.refresh(this); handler.postDelayed(dateRefresh,60000) }
     override fun onPause() { super.onPause(); handler.removeCallbacks(dateRefresh) }
     override fun onDestroy() { store.close(); super.onDestroy() }
-    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); if(page=="tags") tagDraft=tagOrder?.orderedIds?.toLongArray(); out.putLongArray("tagDraft",tagDraft); out.putString("query",filter.query); out.putLong("tag",filter.tag ?: -1); out.putInt("status",filter.status); out.putString("from",filter.from); out.putString("to",filter.to); out.putString("page",page); out.putLong("opened",opened); out.putBundle("draft",captureDraft?.invoke()) }
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        if (page == "tags") tagDraft = tagOrder?.orderedIds?.toLongArray()
+        out.putLongArray("tagDraft", tagDraft)
+        out.putString("query", filter.query)
+        out.putLongArray("searchTags", filter.tags.toLongArray())
+        out.putInt("status", filter.status)
+        out.putString("from", filter.from)
+        out.putString("to", filter.to)
+        out.putString("page", page)
+        out.putLong("opened", opened)
+        out.putBundle("draft", captureDraft?.invoke())
+    }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); openIntent(intent) }
     private fun openIntent(intent: Intent) { val id=intent.getLongExtra("item",0); if(id!=0L && store.items().any { it.id==id }) detail(id) }
     // API 33+ uses the native OnBackInvokedDispatcher registered above; this handles API 24–32.
@@ -147,19 +170,31 @@ class MainActivity : Activity() {
     private fun saveAction(block: ()->Unit) { attempt { block(); Reminders.refresh(this) } }
     private fun tagText(tag: Tag)=tag.name
     private fun tagChip(tag: Tag,selected: Boolean=false,action: ()->Unit): Button = button(tag.name,action).apply {
-        val foreground=if(selected) onColor(tag.color) else ink
-        setTextColor(foreground); textSize=12f; isSelected=selected
-        setCompoundDrawablesRelativeWithIntrinsicBounds(glyph(tag.icon,if(selected) foreground else tag.color,16),null,glyph(if(selected) "check" else "plus",foreground,15),null); compoundDrawablePadding=dp(6)
-        background=shape(if(selected) tag.color else paper,12,if(selected) tag.color else border)
+        textSize=12f; compoundDrawablePadding=dp(6)
         minHeight=dp(48); minimumHeight=dp(48); setPadding(dp(10),dp(7),dp(10),dp(7)); minWidth=0; minimumWidth=0
+        updateTagChip(tag,selected)
+        accessibilityDelegate=object: View.AccessibilityDelegate() { override fun onInitializeAccessibilityNodeInfo(host: View,info: android.view.accessibility.AccessibilityNodeInfo) { super.onInitializeAccessibilityNodeInfo(host,info); info.isCheckable=true; info.isChecked=host.isSelected } }
+    }
+    private fun Button.updateTagChip(tag: Tag, selected: Boolean) {
+        val foreground=if(selected) onColor(tag.color) else ink
+        setTextColor(foreground); isSelected=selected
+        setCompoundDrawablesRelativeWithIntrinsicBounds(glyph(tag.icon,if(selected) foreground else tag.color,16),null,glyph(if(selected) "check" else "plus",foreground,15),null)
+        background=shape(if(selected) tag.color else paper,12,if(selected) tag.color else border)
         contentDescription="標籤 ${tag.name} ${if(selected) "已選取" else "未選取"}"
-        accessibilityDelegate=object: View.AccessibilityDelegate() { override fun onInitializeAccessibilityNodeInfo(host: View,info: android.view.accessibility.AccessibilityNodeInfo) { super.onInitializeAccessibilityNodeInfo(host,info); info.isCheckable=true; info.isChecked=selected } }
     }
-    private fun chips(tags: List<Tag>,selected: Set<Long>,change: (Long)->Unit): LinearLayout {
-        val wrap=column()
-        tags.chunked(2).forEach { group -> val r=row(); group.forEach { t -> r.addView(tagChip(t,t.id in selected) { change(t.id) },LinearLayout.LayoutParams(0,-2,1f).apply { setMargins(0,dp(4),dp(6),dp(4)) }) }; if(group.size<2) r.addView(View(this),LinearLayout.LayoutParams(0,1,(2-group.size).toFloat())); wrap.addView(r) }; return wrap
+    private fun chips(tags: List<Tag>, makeChip: (Tag) -> Button): LinearLayout = column().apply {
+        tags.chunked(2).forEach { group ->
+            val tagRow = row()
+            group.forEach { tag ->
+                tagRow.addView(makeChip(tag), LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    setMargins(0, dp(4), dp(6), dp(4))
+                })
+            }
+            if (group.size == 1) tagRow.addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
+            addView(tagRow)
+        }
     }
-    private fun home() {
+    private fun home(revealTag: Long? = null) {
         start("home","有效期限簿")
         root.removeView(pageScroll)
         val content=column()
@@ -181,12 +216,14 @@ class MainActivity : Activity() {
         val searchRow=row()
         val search=field("搜尋名稱或備註",filter.query).apply { textSize=14f; setPadding(dp(12),dp(10),dp(12),dp(10)); background=shape(paper,14,border); minHeight=dp(48); setCompoundDrawablesRelativeWithIntrinsicBounds(glyph("search",green,18),null,null,null); compoundDrawablePadding=dp(8) }
         searchRow.addView(search,LinearLayout.LayoutParams(0,dp(48),1f).apply { rightMargin=dp(6) }); searchRow.addView(iconButton("calendar","日期篩選",green) { dateFilter() }); content.addView(searchRow)
-        val allTags=store.tags(); if(filter.tag!=null && allTags.none { it.id==filter.tag }) filter=filter.copy(tag=null)
+        val allTags = store.tags()
+        filter = filter.copy(tags = filter.tags.intersect(allTags.map { it.id }))
         val categories=row().apply { setPadding(0,dp(10),0,dp(8)) }
-        val all=button("全部") { filter=filter.copy(tag=null); home() }.apply { background=shape(if(filter.tag==null) green else surface,8); setTextColor(if(filter.tag==null) Color.WHITE else ink); minWidth=0; minimumWidth=0 }
-        categories.addView(all,LinearLayout.LayoutParams(-2,dp(44)).apply { rightMargin=dp(6) })
-        allTags.forEach { tag -> categories.addView(tagChip(tag,filter.tag==tag.id) { filter=filter.copy(tag=if(filter.tag==tag.id) null else tag.id); home() }.apply { contentDescription="標籤 ${tag.name} ${if(filter.tag==tag.id) "已選取" else "未選取"}" },LinearLayout.LayoutParams(-2,dp(44)).apply { rightMargin=dp(6) }) }
-        content.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled=false; addView(categories) },LinearLayout.LayoutParams(-1,-2))
+        val categoryScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(categories)
+        }
+        content.addView(categoryScroll, LinearLayout.LayoutParams(-1, -2))
         val bar=row()
         val status=button(Rules.statuses[filter.status]) {}.apply {
             contentDescription="狀態篩選"; background=shape(Color.TRANSPARENT,0); setPadding(0,0,dp(8),0); gravity=Gravity.CENTER_VERTICAL or Gravity.START; textSize=13f
@@ -229,6 +266,36 @@ class MainActivity : Activity() {
                 if(item.status==0) { action("用完ㄌ","check",green,1); actions.addView(View(this).apply { setBackgroundColor(border) },LinearLayout.LayoutParams(dp(1),dp(16))); action("丟掉ㄌ","trash",expired,2) } else action("復原","restore",green,0)
                 entry.addView(actions); list.addView(entry,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(8) })
             }
+        }
+        val all = button("全部") {}.apply { minWidth=0; minimumWidth=0 }
+        categories.addView(all,LinearLayout.LayoutParams(-2,dp(44)).apply { rightMargin=dp(6) })
+        val tagButtons = allTags.associateWith { tag ->
+            tagChip(tag, tag.id in filter.tags) {}.also { chip ->
+                categories.addView(chip,LinearLayout.LayoutParams(-2,dp(44)).apply { rightMargin=dp(6) })
+            }
+        }
+        fun updateAllTagsButton() {
+            all.isSelected = filter.tags.isEmpty()
+            all.background = shape(if (all.isSelected) green else surface, 8)
+            all.setTextColor(if (all.isSelected) Color.WHITE else ink)
+        }
+        all.setOnClickListener {
+            filter = filter.clearTags()
+            tagButtons.forEach { (tag, chip) -> chip.updateTagChip(tag, false) }
+            updateAllTagsButton()
+            render()
+        }
+        tagButtons.forEach { (tag, chip) ->
+            chip.setOnClickListener {
+                filter = filter.toggleTag(tag.id)
+                chip.updateTagChip(tag, tag.id in filter.tags)
+                updateAllTagsButton()
+                render()
+            }
+        }
+        updateAllTagsButton()
+        tagButtons.entries.firstOrNull { it.key.id == revealTag }?.value?.let { chip ->
+            chip.post { chip.requestRectangleOnScreen(Rect(0, 0, chip.width, chip.height), true) }
         }
         search.addTextChangedListener(object: TextWatcher { override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int) {}; override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int) { filter=filter.copy(query=s.toString()); render() }; override fun afterTextChanged(s: Editable?) {} }); render()
         val nav=row().apply { setPadding(0,dp(8),0,0); gravity=Gravity.CENTER }
@@ -294,7 +361,22 @@ class MainActivity : Activity() {
         stamp.addView(text(date[2],48f).apply { typeface=Typeface.create("serif",Typeface.NORMAL); gravity=Gravity.CENTER })
         portrait.addView(stamp,LinearLayout.LayoutParams(dp(104),-2).apply { rightMargin=dp(20) })
         val title=column(); title.addView(text(item.name,27f,false)); title.addView(text(Rules.expiryText(item.expiry),13f).apply { setTextColor(if(days<0) rust else muted) }); portrait.addView(title,LinearLayout.LayoutParams(0,-2,1f)); body.addView(portrait)
-        body.addView(chips(tags,emptySet()) {}.apply { for(i in 0 until childCount) { val r=getChildAt(i) as ViewGroup; for(j in 0 until r.childCount) { r.getChildAt(j).isClickable=false; r.getChildAt(j).isFocusable=false } } })
+        body.addView(chips(tags) { tag ->
+            button(tag.name) {
+                filter = filter.selectOnlyTag(tag.id)
+                home(revealTag = tag.id)
+            }.apply {
+                contentDescription = "搜尋標籤 ${tag.name}"
+                textSize = 12f
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                setCompoundDrawablesRelativeWithIntrinsicBounds(
+                    glyph(tag.icon, tag.color, 16), null, glyph("search", green, 15), null
+                )
+                compoundDrawablePadding = dp(6)
+            }
+        })
         spacer(body,24); rule(body)
         val state=row(); state.addView(text("狀態",12f).apply { setTextColor(muted) },LinearLayout.LayoutParams(0,-2,1f)); state.addView(text(Rules.statuses[item.status],15f)); body.addView(state)
         val created=row(); created.addView(text("建立日期",12f).apply { setTextColor(muted) },LinearLayout.LayoutParams(0,-2,1f)); created.addView(text(Rules.roc(item.created),15f)); body.addView(created)
@@ -318,7 +400,16 @@ class MainActivity : Activity() {
         section(body,"分類")
         val selected=(draft?.getLongArray("tags")?.toSet() ?: item?.tags ?: setOf(1L)).toMutableSet()
         val tagArea=column(); body.addView(tagArea)
-        fun drawTags() { tagArea.removeAllViews(); tagArea.addView(chips(store.tags(),selected) { if(!selected.add(it)) selected.remove(it); drawTags() }) }; drawTags()
+        fun drawTags() {
+            tagArea.removeAllViews()
+            tagArea.addView(chips(store.tags()) { tag ->
+                tagChip(tag, tag.id in selected) {
+                    if (!selected.add(tag.id)) selected.remove(tag.id)
+                    drawTags()
+                }
+            })
+        }
+        drawTags()
         section(body,"備註"); val note=field("備註",draft?.getString("note") ?: item?.note ?: "",true); body.addView(note)
         val enabled=Switch(this).apply { text="到期提醒"; contentDescription="開啟此物品提醒"; isChecked=draft?.getBoolean("reminder") ?: item?.reminder ?: false; isEnabled=store.enabled }; styleSwitch(enabled); body.addView(enabled)
         var days=draft?.getInt("days") ?: item?.days ?: store.setting("days").toInt()
