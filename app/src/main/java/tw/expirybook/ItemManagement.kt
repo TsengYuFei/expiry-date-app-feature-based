@@ -134,7 +134,6 @@ class LineIcon(private val name: String, color: Int, private val size: Int) : Dr
             "copy" -> { rect(8f,7f,20f,21f); path(16f,3f,4f,3f,4f,17f) }
             "clock" -> { circle(12f,12f,8.5f); path(12f,7f,12f,12f,16f,14f) }
             "bell" -> { path(4f,17f,6f,14f,6f,9f); canvas.drawArc(6f,3f,18f,15f,180f,180f,false,pen); path(18f,9f,18f,14f,20f,17f,4f,17f); canvas.drawArc(9f,17f,15f,22f,0f,180f,false,pen) }
-            "drag" -> { line(7f,8f,17f,8f); line(7f,12f,17f,12f); line(7f,16f,17f,16f) }
             "arrow" -> path(9f,6f,15f,12f,9f,18f)
             "down" -> path(6f,9f,12f,15f,18f,9f)
             "more" -> { circle(5f,12f,.7f); circle(12f,12f,.7f); circle(19f,12f,.7f) }

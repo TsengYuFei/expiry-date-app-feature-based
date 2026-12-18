@@ -43,9 +43,9 @@ object McpSnapshot {
             put("app","有效期限簿")
             put("exported_at",timestamp)
             put("timezone",zone.id)
-            put("tags",JSONArray().apply { tags.forEach { tag -> put(JSONObject().apply {
+            put("tags",JSONArray().apply { tags.forEachIndexed { position, tag -> put(JSONObject().apply {
                 put("id",tag.id); put("name",tag.name); put("icon",tag.icon)
-                put("color",String.format(Locale.US,"#%06X",tag.color and 0xFFFFFF)); put("sort_order",tag.order)
+                put("color",String.format(Locale.US,"#%06X",tag.color and 0xFFFFFF)); put("sort_order",position)
             }) } })
             put("items",JSONArray().apply { items.sortedBy { it.id }.forEach { item -> put(JSONObject().apply {
                 put("id",item.id); put("name",item.name); put("expiry_date",item.expiry); put("created_date",item.created)

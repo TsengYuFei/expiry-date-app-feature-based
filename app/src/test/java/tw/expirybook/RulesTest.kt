@@ -19,6 +19,20 @@ class RulesTest {
         assertEquals(25,TagStyles.colors.size); assertEquals(25,TagStyles.colors.map { it.second }.distinct().size)
         assertTrue(TagStyles.lightText(0xFF000000.toInt())); assertFalse(TagStyles.lightText(0xFFFFFFFF.toInt()))
     }
+    @Test fun tagNamesSortByPrefixAndIndividualHanStrokes() {
+        val strokes = mapOf('冰' to 6, '餅' to 14, '糖' to 16, '人' to 2, '入' to 2, '一' to 1)
+        val order = TagNameOrder { strokes.getValue(it.toChar()) }
+        val names = listOf("糖果", "其他", "冰糖", "food", "冰入", "冰a", "冰", "冰人", "冰一", "餅乾",
+            "a冰", "a一", "Cookie", "cookie", "2food", "!food", "😀")
+        val tags = names.mapIndexed { index, name ->
+            Tag(if (name == "其他") 1L else index + 2L, name, "標籤", -1)
+        }
+        assertEquals(
+            listOf("!food", "2food", "Cookie", "a一", "a冰", "cookie", "food", "😀",
+                "冰", "冰a", "冰一", "冰人", "冰入", "冰糖", "餅乾", "糖果", "其他"),
+            tags.sortedWith(order).map { it.name }
+        )
+    }
     private val items=listOf(
         Stuff(1,"巧克力","2026-09-01","2026-01-01",note="我的",tags=setOf(2)),
         Stuff(2,"巧克力牛奶","2026-10-31","2026-01-01",tags=setOf(3)),

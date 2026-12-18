@@ -26,9 +26,6 @@ class MainActivity : Activity() {
     private val surface=AtelierPalette.surface
     private val border=AtelierPalette.line
     private val rust=AtelierPalette.rose
-    private var tagDraft: LongArray?=null
-    private var tagOrder: TagOrderView?=null
-    private var tagSavedIds=emptyList<Long>()
     private lateinit var pageScroll: ScrollView
     private lateinit var headerBar: LinearLayout
     private val colors=TagStyles.colors
@@ -40,7 +37,6 @@ class MainActivity : Activity() {
         super.onCreate(state); store=Store(this)
         if(state!=null) filter=Filter(state.getString("query", ""),state.getLong("tag",-1).takeIf { it>=0 },state.getInt("status"),state.getString("from"),state.getString("to"))
         if(Build.VERSION.SDK_INT>=33) onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { navigateBack() }
-        tagDraft=state?.getLongArray("tagDraft")
         home()
         if(state==null) openIntent(intent) else {
             val id=state.getLong("opened",0)
@@ -58,14 +54,14 @@ class MainActivity : Activity() {
     override fun onResume() { super.onResume(); Reminders.refresh(this); handler.postDelayed(dateRefresh,60000) }
     override fun onPause() { super.onPause(); handler.removeCallbacks(dateRefresh) }
     override fun onDestroy() { store.close(); super.onDestroy() }
-    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); if(page=="tags") tagDraft=tagOrder?.orderedIds?.toLongArray(); out.putLongArray("tagDraft",tagDraft); out.putString("query",filter.query); out.putLong("tag",filter.tag ?: -1); out.putInt("status",filter.status); out.putString("from",filter.from); out.putString("to",filter.to); out.putString("page",page); out.putLong("opened",opened); out.putBundle("draft",captureDraft?.invoke()) }
+    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("query",filter.query); out.putLong("tag",filter.tag ?: -1); out.putInt("status",filter.status); out.putString("from",filter.from); out.putString("to",filter.to); out.putString("page",page); out.putLong("opened",opened); out.putBundle("draft",captureDraft?.invoke()) }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); openIntent(intent) }
     private fun openIntent(intent: Intent) { val id=intent.getLongExtra("item",0); if(id!=0L && store.items().any { it.id==id }) detail(id) }
     // API 33+ uses the native OnBackInvokedDispatcher registered above; this handles API 24–32.
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Deprecated("Platform back compatibility") override fun onBackPressed() { navigateBack() }
     private fun navigateBack() {
-        when(page) { "home" -> finish(); "edit" -> confirm("放棄尚未儲存的修改？") { if(opened==0L) home() else detail(opened) }; "tags" -> leaveTags(); "notifications" -> settingsMenu(); "tagEdit" -> confirm("放棄尚未儲存的修改？") { tagsPage() }; else -> home() }
+        when(page) { "home" -> finish(); "edit" -> confirm("放棄尚未儲存的修改？") { if(opened==0L) home() else detail(opened) }; "tags", "notifications" -> settingsMenu(); "tagEdit" -> confirm("放棄尚未儲存的修改？") { tagsPage() }; else -> home() }
     }
     private fun dp(n: Int)=(n*resources.displayMetrics.density).toInt()
     private fun text(value: String,size: Float=16f,bold: Boolean=false)=TextView(this).apply { text=value; textSize=size; setTextColor(ink); typeface=Typeface.create(if(bold) "sans-serif-medium" else "sans-serif",Typeface.NORMAL); setPadding(0,dp(5),0,dp(5)); includeFontPadding=false }
@@ -87,7 +83,7 @@ class MainActivity : Activity() {
     private fun section(body: LinearLayout,label: String) { spacer(body,12); body.addView(text(label,12f,true).apply { setTextColor(muted); setCompoundDrawablesRelativeWithIntrinsicBounds(glyph(when { label.contains("時間")->"clock"; (label.contains("日期") || label=="有效期限")->"calendar"; label=="物品名稱"->"日用品"; label=="分類"->"標籤"; label=="備註"->"edit"; else->"bell" },green,14),null,null,null); compoundDrawablePadding=dp(6) }); spacer(body,6) }
     private fun button(value: String,action: ()->Unit)=Button(this).apply {
         text=value; contentDescription=value; isAllCaps=false; textSize=14f; typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
-        val primary=value in listOf("新增","儲存","套用","儲存排序","選擇")
+        val primary=value in listOf("新增","儲存","套用","選擇")
         setTextColor(if(primary) Color.WHITE else if(value=="刪除") rust else ink)
         background=android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x188FA394),shape(if(primary) green else paper,8,if(primary) null else border),null)
         elevation=0f; stateListAnimator=null; minHeight=dp(48); minimumHeight=dp(48); minWidth=dp(72); setPadding(dp(18),dp(9),dp(18),dp(9))
@@ -393,32 +389,24 @@ class MainActivity : Activity() {
     private fun requestNotifications() { if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),100) }
     override fun onRequestPermissionsResult(requestCode: Int,permissions: Array<out String>,results: IntArray) { super.onRequestPermissionsResult(requestCode,permissions,results); Reminders.refresh(this) }
     private fun tagsPage() {
-        start("tags","標籤管理") { leaveTags() }
-        root.removeView(pageScroll)
-        headerBar.addView(iconButton("plus","新增標籤") { tagDraft=tagOrder?.orderedIds?.toLongArray(); tagEditor(null) })
-        root.addView(text("長按拖曳 · 點選握把可逐格移動",12f).apply { setTextColor(muted); setPadding(dp(4),dp(14),0,dp(10)) })
-        val saved=store.tags(); tagSavedIds=saved.map { it.id }
-        val byId=saved.associateBy { it.id }
-        val draft=(tagDraft?.toList() ?: tagSavedIds).filter { it in byId }.distinct()
-        val ordered=(draft+tagSavedIds.filter { it !in draft }).map { byId.getValue(it) }
-        val footer=row().apply { setPadding(0,dp(8),0,dp(4)) }
-        val save=button("儲存排序") {
-            tagOrder?.let { store.reorder(it.orderedIds) }; tagDraft=null; toast("排序已儲存"); tagsPage()
+        val body=start("tags","標籤管理") { settingsMenu() }
+        headerBar.addView(iconButton("plus","新增標籤") { tagEditor(null) })
+        for(tag in store.tags()) {
+            val entry=row().apply {
+                background=shape(paper,18,border)
+                minimumHeight=dp(64)
+                setPadding(dp(12),dp(8),dp(8),dp(8))
+            }
+            val symbol=ImageView(this).apply {
+                setImageDrawable(glyph(tag.icon,ink,22))
+                background=shape(wash(tag.color,.45f),20)
+                setPadding(dp(9),dp(9),dp(9),dp(9))
+            }
+            entry.addView(symbol,LinearLayout.LayoutParams(dp(40),dp(40)))
+            entry.addView(text(tag.name).apply { setPadding(dp(12),dp(5),dp(4),dp(5)) },LinearLayout.LayoutParams(0,-2,1f))
+            if(tag.id!=1L) entry.addView(iconButton("edit","編輯") { tagEditor(tag) })
+            body.addView(entry,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(8) })
         }
-        fun updateState() {
-            val dirty=tagOrder?.orderedIds!=tagSavedIds
-            save.isEnabled=dirty; save.alpha=if(dirty) 1f else .4f
-        }
-        val list=TagOrderView(this,ordered,{ tag -> tagDraft=tagOrder?.orderedIds?.toLongArray(); tagEditor(tag) }) {
-            tagDraft=tagOrder?.orderedIds?.toLongArray(); updateState()
-        }
-        tagOrder=list; root.addView(list,LinearLayout.LayoutParams(-1,0,1f)); updateState()
-        footer.addView(iconButton("restore","復原排序",muted) { tagDraft=null; tagsPage() })
-        footer.addView(View(this),LinearLayout.LayoutParams(0,1,1f)); footer.addView(save,LinearLayout.LayoutParams(dp(132),dp(48))); root.addView(footer)
-    }
-    private fun leaveTags() {
-        if(tagOrder?.orderedIds!=tagSavedIds) confirm("放棄尚未儲存的排序？") { tagDraft=null; settingsMenu() }
-        else { tagDraft=null; settingsMenu() }
     }
     private fun tagEditor(tag: Tag?,draft: Bundle?=null) {
         opened=tag?.id ?: 0
